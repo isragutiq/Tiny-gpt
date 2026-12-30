@@ -1,6 +1,6 @@
 # Tiny-gpt
 
-You’re own local Ai you can train it.
+Your own local AI you can train.
 
 Train a small GPT-style language model from scratch on your own Markdown notes, then fine-tune it
 into a simple chat assistant with a JSON mode. Everything is plain PyTorch, written to be read:
