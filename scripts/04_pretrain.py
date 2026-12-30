@@ -6,6 +6,7 @@ loss) and last.pt, stops early when validation stops improving, and continues wi
 import math
 import sys
 import time
+import traceback
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -72,7 +73,8 @@ def main():
 
     tokens_per_step = B * t.grad_accum_steps * T
     epoch_steps = len(train_data) / tokens_per_step
-    print(f"device {device} | precision {str(dtype).replace('torch.', '')} | torch.compile {'on' if t.compile else 'off'}")
+    print(f"device {utils.describe_device(device)} | precision {str(dtype).replace('torch.', '')} | "
+          f"torch.compile {'on' if t.compile else 'off'}")
     print(f"model: {model.num_params():,} parameters ({model.num_params(non_embedding=True):,} without "
           f"embeddings) | vocab {cfg.model.vocab_size} | context {T}")
     print(f"data: {len(train_data):,} train / {len(val_data):,} val tokens")
@@ -189,9 +191,14 @@ def main():
         print(utils.NAN_ADVICE)
         sys.exit(1)
     except RuntimeError as e:  # torch.cuda.OutOfMemoryError is a RuntimeError too
-        if not utils.is_oom(e):
+        if utils.is_oom(e):
+            print(utils.oom_advice(cfg))
+            sys.exit(1)
+        hint = utils.gpu_error_hint(e)  # e.g. a ROCm build without code for this AMD card
+        if not hint:
             raise
-        print(utils.oom_advice(cfg))
+        traceback.print_exc()
+        print(hint)
         sys.exit(1)
 
     minutes = (time.time() - t_start) / 60

@@ -7,6 +7,7 @@ import math
 import random
 import sys
 import time
+import traceback
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -43,7 +44,8 @@ def main():
     model.load_state_dict(init["model"])
     model.to(device)
     print(f"loaded {resolve(s.init_from)}: {model.num_params():,} parameters, trained {init['step']} steps, "
-          f"val loss {init['best_val']:.4f} | device {device} | precision {str(dtype).replace('torch.', '')}")
+          f"val loss {init['best_val']:.4f} | device {utils.describe_device(device)} | "
+          f"precision {str(dtype).replace('torch.', '')}")
 
     rows, files = load_chats(resolve(s.data_dir))
     if not rows:
@@ -169,9 +171,14 @@ def main():
         print("The loss became NaN or infinite. Try a lower sft.lr, e.g. sft.lr=2e-5.")
         sys.exit(1)
     except RuntimeError as e:
-        if not utils.is_oom(e):
+        if utils.is_oom(e):
+            print(utils.oom_advice(cfg, sft=True))
+            sys.exit(1)
+        hint = utils.gpu_error_hint(e)  # e.g. a ROCm build without code for this AMD card
+        if not hint:
             raise
-        print(utils.oom_advice(cfg, sft=True))
+        traceback.print_exc()
+        print(hint)
         sys.exit(1)
 
     print(f"\ndone in {(time.time() - t0) / 60:.1f} min. Validation loss went from {baseline:.4f} to {best:.4f}.")

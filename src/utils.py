@@ -24,17 +24,85 @@ def fix_console() -> None:
 # Device and precision
 # ---------------------------------------------------------------------------------------------
 
+# AMD GPUs run on PyTorch's ROCm build, which exposes them through the same torch.cuda API as
+# NVIDIA GPUs: "cuda" means "the GPU" for both. torch.version.hip is set only in ROCm builds.
+ROCM_NO_GPU = {
+    "linux": """
+note: this is PyTorch's ROCm (AMD) build, but it sees no GPU. Usual fixes on Linux:
+  - give yourself access to the GPU, then log out and in again:  sudo usermod -aG render,video $USER
+  - check that the AMD GPU driver is loaded: ls -l /dev/kfd should show a device file
+  - if it isn't, install AMD's kernel driver (README, "AMD Radeon RX 7600", step 1)""",
+    "win32": """
+note: this is PyTorch's ROCm (AMD) build, but it sees no GPU. On Windows, install the latest
+AMD Software: Adrenalin Edition driver, restart, and check that you installed AMD's PyTorch
+packages in this venv (README, "AMD Radeon RX 7600", Windows).""",
+}
+ROCM_NO_KERNELS = {
+    "linux": """
+This error usually means the PyTorch ROCm build has no GPU code for this card. The current
+build from pytorch.org should include the RX 7600 (gfx1102); an older or different build may not.
+Reinstall from README, "AMD Radeon RX 7600", or use the widely used workaround that makes ROCm
+treat the RX 7600 as an RX 7900 (gfx1100): run this, then the same command again:
+  export HSA_OVERRIDE_GFX_VERSION=11.0.0""",
+    "win32": """
+This error usually means this PyTorch build has no GPU code for this card. AMD's Windows
+packages in README, "AMD Radeon RX 7600" include the RX 7600 (gfx1102): reinstall PyTorch from
+there in a fresh venv, and update the Adrenalin driver.""",
+}
+
+
+def _for_platform(texts: dict) -> str:
+    return texts["win32" if sys.platform == "win32" else "linux"]
+
+
 def pick_device(name: str = "auto") -> torch.device:
+    """auto = the GPU if PyTorch sees one, otherwise the CPU."""
     if name == "auto":
-        name = "cuda" if torch.cuda.is_available() else "cpu"
+        if torch.cuda.is_available():
+            name = "cuda"
+        else:
+            name = "cpu"
+            if torch.version.hip:
+                print(_for_platform(ROCM_NO_GPU) + "\nUsing the CPU for now.\n")
     if name == "cuda" and not torch.cuda.is_available():
-        raise SystemExit("device 'cuda' was requested but PyTorch sees no GPU. See README, step 1 (install).")
+        raise SystemExit("device 'cuda' was requested but PyTorch sees no GPU. See README, section 2 (Install)."
+                         + (_for_platform(ROCM_NO_GPU) if torch.version.hip else ""))
     return torch.device(name)
 
 
+def gpu_arch(device: torch.device) -> str:
+    """The GPU's chip as PyTorch builds name it: gfx1102 for an RX 7600, sm_89 for an RTX 4070."""
+    props = torch.cuda.get_device_properties(device)
+    if torch.version.hip:
+        return getattr(props, "gcnArchName", "").split(":")[0]  # gfx1100 when HSA_OVERRIDE_GFX_VERSION=11.0.0
+    return f"sm_{props.major}{props.minor}"
+
+
+def describe_device(device: torch.device) -> str:
+    """'cpu', or the GPU with its chip, backend and memory, e.g.
+    'AMD Radeon RX 7600 (gfx1102, ROCm 10.2, 8 GB)' or 'NVIDIA GeForce RTX 4070 (sm_89, CUDA 13.2, 12 GB)'."""
+    if device.type != "cuda":
+        return str(device)
+    props = torch.cuda.get_device_properties(device)
+    if torch.version.hip:
+        backend = "ROCm " + ".".join(torch.version.hip.split(".")[:2])
+    else:
+        backend = f"CUDA {torch.version.cuda}"
+    details = ", ".join(filter(None, [gpu_arch(device), backend, f"{props.total_memory / 2**30:.0f} GB"]))
+    return f"{props.name} ({details})"
+
+
+def gpu_error_hint(err: BaseException) -> str:
+    """Advice for the error a ROCm build gives when it has no GPU code for the card, else ''."""
+    text = str(err).lower()
+    if torch.version.hip and ("invalid device function" in text or "no kernel image" in text):
+        return _for_platform(ROCM_NO_KERNELS)
+    return ""
+
+
 def pick_dtype(device: torch.device, name: str = "auto") -> torch.dtype:
-    """auto: bf16 on GPUs that support it (RTX 30xx and 40xx do), otherwise fp16 with a GradScaler;
-    fp32 on the CPU."""
+    """auto: bf16 on GPUs that support it (RTX 30xx/40xx and Radeon RX 7000 do), otherwise fp16 with
+    a GradScaler; fp32 on the CPU."""
     if name == "auto":
         if device.type == "cuda":
             return torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
@@ -75,7 +143,9 @@ def make_optimizer(model, lr, weight_decay, betas, device):
         {"params": [p for p in params if p.dim() >= 2], "weight_decay": weight_decay},
         {"params": [p for p in params if p.dim() < 2], "weight_decay": 0.0},
     ]
-    return torch.optim.AdamW(groups, lr=lr, betas=betas, fused=(device.type == "cuda"))
+    # The fused kernel is a small speed-up on NVIDIA GPUs. ROCm and the CPU use the standard version.
+    fused = device.type == "cuda" and not torch.version.hip
+    return torch.optim.AdamW(groups, lr=lr, betas=betas, fused=fused)
 
 
 def lr_at(step, max_lr, min_lr, warmup_steps, max_steps) -> float:

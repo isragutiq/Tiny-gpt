@@ -8,8 +8,11 @@ no Hugging Face, Lightning or wandb.
 
 - **Model:** 8 layers, 6 heads, 384 wide, 512-token context: 17,465,088 parameters with an
   8000-token vocabulary.
-- **Hardware:** written for one RTX 4070 (12 GB). The smoke test runs on any CPU in about a minute.
-- **Software:** Python 3.10+ (3.12 recommended), with torch, sentencepiece, numpy and pyyaml.
+- **Hardware:** written for one NVIDIA RTX 4070 (12 GB). An AMD Radeon RX 7600 (8 GB) works too,
+  with `configs/rx7600.yaml` (see [the AMD install](#amd-radeon-rx-7600-rocm)). The smoke test runs on
+  any CPU in about a minute.
+- **Software:** Python 3.10+ (3.12 recommended), with torch, sentencepiece, numpy and pyyaml. For
+  the AMD card you need Python 3.11+ on Linux, and 3.12 on Windows.
 
 Run every command from this folder, the one that holds this README.
 
@@ -28,23 +31,35 @@ Run every command from this folder, the one that holds this README.
 
 ## 1. What was tested, and what wasn't
 
-The code was run on a Linux machine with a 4-core CPU and **no GPU**, under two setups:
-Python 3.13 with torch 2.16.0, and Python 3.10 with torch 2.14.1. Both gave identical losses.
+The code was run on a Linux machine with a 4-core CPU and **no GPU**, under three setups:
+
+- Python 3.13 with torch 2.16.0
+- Python 3.10 with torch 2.14.1
+- Python 3.13 with torch 2.9.1, the version in AMD's Windows build
+
+All three gave identical training and fine-tuning losses.
 
 **Tested and passing:**
 
-- All 12 checks in `tests/test_model.py` pass, under both setups (output below). They also pass under pytest.
+- All 16 checks in `tests/test_model.py` pass, under all three setups (output below). They also pass
+  under pytest.
 - The full smoke pipeline (steps 1 to 6 and the chat CLI) works end to end.
 - `--resume` works after Ctrl-C and after raising `train.max_steps`.
 - These training modes each ran briefly on the CPU:
   - bf16 autocast
   - fp16 autocast with the GradScaler
   - `train.compile=true`
-- The full base.yaml model took 3 optimizer steps on the CPU.
+- The full base.yaml model took 3 optimizer steps on the CPU, and the full rx7600.yaml model took one.
+- `scripts/check_gpu.py` runs on the CPU. Its four failure messages were checked with a simulated
+  ROCm (AMD) build: no GPU visible, wrong results, missing GPU code ("invalid device function"),
+  and out of memory.
+- The AMD install commands were checked against the files on PyTorch's and AMD's package servers.
 
 **Not tested:**
 
-- A CUDA GPU (there was none), so the speed and VRAM figures below are estimates.
+- Any GPU, NVIDIA or AMD, since there was none. The speed and VRAM figures below are estimates;
+  `scripts/check_gpu.py` measures the real ones on your card in about a minute.
+- The AMD install commands themselves: they were checked against the package servers, but never run.
 - Windows and WSL2.
 - A full 5000-step run on a real multi-megabyte dataset.
 
@@ -59,36 +74,42 @@ test_3_initial_loss_is_ln_vocab
 test_4_overfits_one_batch
     loss 5.539 -> 0.0035 after 300 steps on one batch
 test_5_sft_mask_covers_exactly_the_assistant_tokens
+  the text only supports 5536 tokens (asked for 8000); retrying with 5536
     55 tokens, 17 of them trained
 test_6_checkpoint_round_trip
 test_tokenizer_round_trip_and_special_tokens
+    sample tokenizer has 5536 tokens (8000 was requested)
 test_generate_options
 test_lr_schedule
 test_json_extraction
 test_cleanup_dedupe_and_split
 test_config_files_and_overrides
+test_rx7600_config_is_base_with_half_the_micro_batch
+test_amd_rocm_advice_with_a_simulated_rocm_build
+test_device_line_for_both_cards_with_simulated_gpus
+test_check_gpu_script_runs_on_the_cpu
 
-12 passed, 0 failed
+16 passed, 0 failed
 ```
 
 (The real output prints `PASS (time)` under each test name; those lines are left out above.)
 
 ## 2. Install
 
-### NVIDIA driver
+Both cards run the same code. Only the driver and the PyTorch build differ:
 
-- **Windows:** install the current GeForce driver, from the NVIDIA App or nvidia.com/drivers.
-- **WSL2:** install the driver **on Windows only**. Never install a Linux NVIDIA driver inside WSL;
-  WSL uses the Windows one.
-- **Linux:** install your distribution's NVIDIA driver package.
-
-Then check: `nvidia-smi` should list the RTX 4070. The "CUDA Version" in its top-right corner is the
-newest CUDA your driver supports. PyTorch's CUDA 13 builds need driver 580 or newer.
+1. [Python and a virtual environment](#python-and-a-virtual-environment), for both cards.
+2. The driver and PyTorch for your card: [NVIDIA RTX 4070](#nvidia-rtx-4070-cuda) or
+   [AMD Radeon RX 7600](#amd-radeon-rx-7600-rocm).
+3. [The other packages and the GPU check](#the-other-packages-and-the-gpu-check), for both cards.
 
 ### Python and a virtual environment
 
-Python 3.12 is the safest choice. Python 3.10 works, but newer torch releases need 3.11 or later:
-torch 2.14 was the last with 3.10 wheels, and it was tested here.
+Python 3.12 is the safest choice, and it works for both cards. The other versions:
+
+- **NVIDIA:** Python 3.10 works, but newer torch releases need 3.11 or later. torch 2.14 was the
+  last with 3.10 wheels, and it was tested here.
+- **AMD:** PyTorch's Linux build needs Python 3.11 or later, and AMD's Windows build needs exactly 3.12.
 
 Windows (PowerShell, Python from python.org):
 
@@ -109,11 +130,21 @@ source .venv/bin/activate
 python -m pip install --upgrade pip
 ```
 
-### PyTorch with CUDA, then the rest
+### NVIDIA RTX 4070 (CUDA)
 
-Install PyTorch **before** `requirements.txt`. Open the selector at
-https://pytorch.org/get-started/locally/, choose *Stable*, your OS, *Pip*, *Python* and the newest
-CUDA version, and run the command it shows. For torch 2.16 it should be:
+**Driver.**
+
+- **Windows:** install the current GeForce driver, from the NVIDIA App or nvidia.com/drivers.
+- **WSL2:** install the driver **on Windows only**. Never install a Linux NVIDIA driver inside WSL;
+  WSL uses the Windows one.
+- **Linux:** install your distribution's NVIDIA driver package.
+
+Then check: `nvidia-smi` should list the RTX 4070. The "CUDA Version" in its top-right corner is the
+newest CUDA your driver supports. PyTorch's CUDA 13 builds need driver 580 or newer.
+
+**PyTorch.** Install it **before** `requirements.txt`. Open the selector at
+https://pytorch.org/get-started/locally/, choose *Stable*, your OS, *Pip*, *Python* and a CUDA
+version, and run the command it shows. For torch 2.16:
 
 ```bash
 pip install torch --index-url https://download.pytorch.org/whl/cu132
@@ -122,32 +153,152 @@ pip install torch --index-url https://download.pytorch.org/whl/cu132
 - **Windows:** this step matters. A plain `pip install torch` on Windows installs a CPU-only build.
 - **Linux and WSL2:** the plain `pip install torch` from PyPI already includes CUDA (2.16.0 is a
   CUDA 13.2 build), so either command works.
-- pytorch.org could not be reached from the machine this was written on. Check the `cu132` part
-  against the selector. Any CUDA 12.x or 13.x build runs on an RTX 4070.
+- In December 2026 the selector offered `cu132`, `cu134` and `cu135` for torch 2.16. Any of them
+  runs on an RTX 4070.
 
-Then install the other three packages:
+### AMD Radeon RX 7600 (ROCm)
+
+PyTorch runs on AMD cards through ROCm, AMD's counterpart to CUDA. The ROCm build of PyTorch keeps
+the `torch.cuda` names, so the code is the same. `device auto` picks the card, and the logs show it
+as, for example, `AMD Radeon RX 7600 (gfx1102, ROCm 10.2, 8 GB)`. gfx1102 is the name of the RX 7600's chip.
+
+Use **`configs/rx7600.yaml`** for every step. It is base.yaml with half the micro-batch and twice
+the accumulation. A step is still 65,536 tokens and the results are the same, but the activations
+need half the memory, which suits the 8 GB card.
+
+What is available, checked in December 2026 on PyTorch's and AMD's package servers. AMD's
+documentation site could not be opened from here, so this comes from the packages themselves:
+
+- **Linux:** the stable build on pytorch.org is torch 2.16.0 for ROCm 10.2, Linux only, for Python
+  3.11 or later. It depends on `rocm[device-all,libraries]`, and the index includes the RX 7600's
+  device package (`rocm-sdk-device-gfx1102`). So the RX 7600's GPU code comes with it, and no
+  workaround should be needed.
+- **Windows:** pytorch.org has no ROCm build for Windows. The newest Windows build on AMD's package
+  server (repo.radeon.com) is torch 2.9.1 for ROCm 7.2.1, for Python 3.12 only. Its library package
+  contains gfx1102 code, and this code was tested with torch 2.9.1 (on the CPU).
+- **WSL2:** AMD's list of Radeon cards supported in WSL, as quoted in search results, doesn't include
+  the RX 7600. Use Linux or Windows directly.
+
+Nothing here could be run on an AMD card. `scripts/check_gpu.py` (below) tells you in about a
+minute whether everything works.
+
+#### Linux (Ubuntu 24.04)
+
+1. **Driver.** Ubuntu 24.04's kernel already includes AMD's GPU driver (amdgpu), and the PyTorch
+   packages bring the rest of ROCm with them. Try steps 2 to 4 first. If `scripts/check_gpu.py` then
+   says that PyTorch sees no GPU, install AMD's kernel driver and reboot:
+
+   ```bash
+   wget https://repo.radeon.com/amdgpu-install/31.70.1/ubuntu/noble/amdgpu-install_31.70.1.317001-1_all.deb
+   sudo apt install ./amdgpu-install_31.70.1.317001-1_all.deb
+   sudo amdgpu-install -y --usecase=dkms
+   sudo reboot
+   ```
+
+   `--usecase=dkms` installs only the kernel driver; PyTorch brings the rest. 31.70.1 was the newest
+   installer at https://repo.radeon.com/amdgpu-install/ when this was written; use the newest one
+   listed there.
+2. **Access to the GPU.** ROCm needs your user in the `render` and `video` groups:
+
+   ```bash
+   sudo usermod -aG render,video $USER
+   ```
+
+   Log out and back in (or reboot), then check that `groups` lists both.
+3. **PyTorch**, inside the virtual environment:
+
+   ```bash
+   pip install torch --index-url https://download.pytorch.org/whl/rocm10.2
+   ```
+
+   This is the command that pytorch.org's selector shows for *Stable*, *Linux*, *Pip*, *ROCm*. It's
+   a big download, because it brings ROCm's libraries for every AMD chip.
+4. **Check**, as [below](#the-other-packages-and-the-gpu-check), with
+   `--config configs/rx7600.yaml`.
+
+Other distributions: the PyTorch step is the same. For the driver, follow AMD's ROCm documentation.
+
+#### Windows 11
+
+1. **Driver.** Install the latest *AMD Software: Adrenalin Edition* from amd.com/support, and restart.
+2. **Python 3.12** from python.org, since AMD's Windows build exists only for 3.12. Create the
+   virtual environment with `py -3.12 -m venv .venv`, as above.
+3. **AMD's ROCm packages, then PyTorch.** Run these two commands in PowerShell, inside the virtual
+   environment:
+
+   ```powershell
+   pip install --no-cache-dir https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/rocm_sdk_core-7.2.1-py3-none-win_amd64.whl https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/rocm_sdk_libraries_custom-7.2.1-py3-none-win_amd64.whl https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/rocm-7.2.1.tar.gz
+   pip install --no-cache-dir https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/torch-2.9.1%2Brocm7.2.1-cp312-cp312-win_amd64.whl
+   ```
+
+   The torch package requires `rocm[libraries]==7.2.1`, so the first command installs those
+   packages from AMD's server first. All four files were checked to exist. If AMD's *PyTorch on
+   Windows* page lists a newer release, use that instead. AMD's release notes, as quoted in search
+   results, mention a Windows torch 2.15 for ROCm 10.2.
+4. **Check**, as [below](#the-other-packages-and-the-gpu-check), with
+   `--config configs/rx7600.yaml`.
+
+AMD's Windows build comes without Triton, so `torch.compile` won't work there. Keep
+`train.compile=false`, which is the default.
+
+### The other packages and the GPU check
+
+For either card, after PyTorch:
 
 ```bash
 pip install -r requirements.txt
 ```
 
-### Check the GPU
+A quick check:
 
 ```bash
 python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
-python -c "import torch; print(torch.cuda.get_device_name(0), torch.cuda.is_bf16_supported())"
 ```
 
-Expected (version numbers vary):
+Expected: `2.16.0+cu132 True` on NVIDIA, `2.16.0+rocm10.2 True` on AMD under Linux, or
+`2.9.1+rocm7.2.1 True` on AMD under Windows. On an AMD card, `torch.cuda` means the AMD GPU. If you
+see `False`, or a version ending in `+cpu`, you have the CPU build. Run `pip uninstall torch`, then
+install again with your card's command above. On NVIDIA, if `nvidia-smi` also fails, the driver is
+the problem, not PyTorch.
+
+Then the full check, with the config you will train with:
+
+```bash
+python scripts/check_gpu.py                                # NVIDIA RTX 4070 (configs/base.yaml)
+python scripts/check_gpu.py --config configs/rx7600.yaml   # AMD Radeon RX 7600
+```
+
+It takes about a minute and needs no data. It:
+
+1. Shows what PyTorch sees: the build (CUDA or ROCm), the card with its chip and memory, and on AMD
+   the chips that this PyTorch has code for. If there are two GPUs, for example a Ryzen CPU's
+   integrated graphics next to the card, it lists both.
+2. Runs a matrix multiplication and attention on the GPU, and compares the results with the CPU's.
+3. Trains the configured model for 6 steps on random tokens. It prints the speed, the GPU memory
+   used, and how long pretraining will take. If memory is tight, or there is room for a bigger
+   micro-batch, it prints the setting to use.
+
+It ends with `OK: this config trains on the GPU.` If something fails, it says what to try instead.
+No GPU was available here, so this is its output on the CPU, with the tiny smoke model. On your card,
+the device line and the numbers will differ:
 
 ```
-2.16.0+cu132 True
-NVIDIA GeForce RTX 4070 True
-```
+PyTorch 2.16.0+cu132, CUDA 13.2 (NVIDIA) build | Python 3.13.18 | linux
+device: cpu
+precision: float32
 
-If you see `False`, or a version ending in `+cpu`, you have the CPU build. Run `pip uninstall torch`,
-then install again with the `--index-url` command. If `nvidia-smi` also fails, the driver is the
-problem, not PyTorch.
+GPU results compared with the CPU (relative error):
+  fp32 matrix multiply         0.0e+00   ok
+  float32 causal attention     1.8e-07   ok
+
+training the configured model on random tokens: 172,288 parameters, 16 x 2 x 128 = 4,096 tokens per step
+  step 1: 0.1 s, includes one-time setup | loss 6.923 (random tokens: about ln(1000) = 6.91)
+  steps 2-6: 0.07 s per step = 54,853 tokens/s | loss 6.924
+
+estimate: train.max_steps=300 steps at this speed take under a minute, plus a few percent for evaluations. Early stopping often ends sooner.
+
+OK: this config trains on the CPU (train.device=cpu). Next: README, section 4.
+```
 
 ## 3. Smoke test: the whole pipeline in about a minute
 
@@ -300,6 +451,10 @@ How much text you need:
 
 `configs/base.yaml` is the default config, so you can leave out `--config`.
 
+**On the AMD RX 7600**, add `--config configs/rx7600.yaml` to every command in this section, `--resume`
+runs included. The one exception is `chat.py`, which reads its settings from the checkpoint. The
+config changes only step 4, but using it everywhere means you never mix configs.
+
 **1. Clean and split**
 
 ```bash
@@ -339,10 +494,11 @@ A table of documents, characters, tokens and characters per token for each split
 python scripts/04_pretrain.py
 ```
 
-The first lines should read:
+The first lines should read like this (on the RX 7600: `AMD Radeon RX 7600 (gfx1102, ROCm 10.2, 8 GB)`
+and `16 x 8 x 512`):
 
 ```
-device cuda | precision bfloat16 | torch.compile off
+device NVIDIA GeForce RTX 4070 (sm_89, CUDA 13.2, 12 GB) | precision bfloat16 | torch.compile off
 model: 17,465,088 parameters (14,196,480 without embeddings) | vocab 8000 | context 512
 one optimizer step = 32 x 4 x 512 = 65,536 tokens; one epoch is ... steps, so max_steps=5000 is ... epochs
 ```
@@ -360,8 +516,10 @@ What you see while it trains:
 How long it takes and how much memory it uses (estimates, since no GPU was available here):
 
 - **Speed:** probably 50,000-150,000 tokens/s on the 4070, so the full 5000 steps (328M tokens) take
-  about 35-110 minutes. The tok/s column shows the real speed within a minute.
-- **Memory:** an estimated 4-6 GB of the 12 GB.
+  about 35-110 minutes. On the RX 7600, perhaps 20,000-70,000 tokens/s, so about 1.5-4.5 hours.
+  `scripts/check_gpu.py` and the tok/s column show the real speed within a minute.
+- **Memory:** an estimated 4-6 GB of the 4070's 12 GB, and about half that with rx7600.yaml on the
+  RX 7600's 8 GB.
 - **Stopping and resuming:** Ctrl-C saves `last.pt`. `python scripts/04_pretrain.py --resume`
   continues exactly where it stopped. To train past the end, run
   `--resume train.max_steps=8000` (and raise `train.patience` if it stopped early). The learning rate
@@ -455,7 +613,8 @@ Every `*.jsonl` file in `data/sft/` is used, one conversation per line:
 **Saturday**
 
 - **Morning, about 1-2 h:**
-  - Install the driver, Python and PyTorch, and run the GPU check.
+  - Install the driver, Python and PyTorch, and run `scripts/check_gpu.py`. Note its time estimate:
+    on the RX 7600, step 4 can take most of the afternoon.
   - Run `python tests/test_model.py` and the smoke test.
   - Copy your notes into `data/raw/`.
 - **Late morning:**
@@ -544,9 +703,10 @@ once per step, never per micro-batch, and `--resume` lands at the same point.
 
 **Gradient accumulation.** Four micro-batches of 32 sequences make one optimizer step of 65,536
 tokens. Each micro-batch loss is divided by 4 before `backward()`, so the summed gradients equal the
-average over one large batch.
+average over one large batch. rx7600.yaml uses eight micro-batches of 16 instead: the same step,
+with half the activation memory.
 
-**Mixed precision.** On the RTX 4070, matrix multiplications run in bf16 inside `torch.autocast`,
+**Mixed precision.** On the RTX 4070 and the RX 7600, matrix multiplications run in bf16 inside `torch.autocast`,
 while the weights and optimizer state stay in fp32. bf16 has fp32's range, so nothing overflows. A
 GPU without bf16 gets fp16 plus a GradScaler, which scales the loss up so small gradients don't
 round to zero and skips any step that overflows. The CPU uses plain fp32.
@@ -617,7 +777,8 @@ split and early stopping (`sft.patience`) catch this, and your own varied exampl
 
 ## 8. Troubleshooting
 
-**CUDA out of memory.** The script catches it and prints the changes, in this order:
+**CUDA out of memory** (on AMD: **HIP out of memory**). The script catches it and prints the
+changes, in this order:
 
 1. Halve the micro-batch and double the accumulation:
    `train.micro_batch_size=16 train.grad_accum_steps=8`. The step is still 65,536 tokens, so results
@@ -627,7 +788,8 @@ split and early stopping (`sft.patience`) catch this, and your own varied exampl
 4. Close other programs that use the GPU.
 
 base.yaml should fit easily in 12 GB, so an OOM usually means another program holds GPU memory or
-the settings were raised. For step 6, use `sft.batch_size=8`.
+the settings were raised. rx7600.yaml already makes change 1 for the 8 GB card; its next step is
+`train.micro_batch_size=8 train.grad_accum_steps=16`. For step 6, use `sft.batch_size=8`.
 
 **Loss becomes NaN or inf.** Training stops with advice, and `last.pt` from the last evaluation is
 intact. Lower the learning rate and continue:
@@ -655,17 +817,41 @@ keep `train.grad_clip=1.0`, and with fp16, try `train.dtype=fp32`. bf16 on the 4
 
 **Overfitting.** See section 7. In short: more data, then dropout, then a smaller model.
 
+**AMD Radeon (ROCm).** `scripts/check_gpu.py --config configs/rx7600.yaml` finds most of these.
+
+- **PyTorch sees no GPU:**
+  - **Linux:** your user must be in the `render` and `video` groups (log out and back in after
+    `usermod`), and `ls -l /dev/kfd` must show a device file. If it doesn't, install AMD's kernel
+    driver (Linux step 1).
+  - **Windows:** update the Adrenalin driver, and check that the virtual environment has AMD's
+    torch, whose version ends in `+rocm7.2.1`.
+- **"HIP error: invalid device function":** this PyTorch has no GPU code for the RX 7600 (gfx1102).
+  The current builds in section 2 include it, so reinstall from there. On Linux, a widely used
+  workaround for builds without it is `export HSA_OVERRIDE_GFX_VERSION=11.0.0` before the command.
+  It makes ROCm treat the RX 7600 as an RX 7900 (gfx1100). Don't set it with the builds above, unless
+  that error appears.
+- **Two GPUs, for example a Ryzen CPU's integrated graphics and the RX 7600:** training uses GPU 0,
+  and `check_gpu.py` lists both. To use the card, set `HIP_VISIBLE_DEVICES` to its number before
+  each command (`export HIP_VISIBLE_DEVICES=1` on Linux, `$env:HIP_VISIBLE_DEVICES=1` in
+  PowerShell), or turn off the integrated graphics in the BIOS.
+- **The first step is slow:** GPU code is loaded on first use, which is why `check_gpu.py` times
+  step 1 separately.
+- **Warnings that flash or memory-efficient attention is experimental or unavailable:** they are not
+  errors. PyTorch then uses a standard attention, which gives the same results and uses more memory.
+  `check_gpu.py`'s numbers already include this.
+
 **Other problems:**
 
-- **`torch.cuda.is_available()` is False:** you have a CPU build or a driver problem. See "Check the
-  GPU".
+- **`torch.cuda.is_available()` is False:** you have a CPU build or a driver problem. See "The other
+  packages and the GPU check" in section 2.
 - **`train.compile=true` fails on Windows:** it needs Triton, which supports Linux and WSL2. Keep it
   `false` (the default). On Linux it makes the first step slow and the rest faster.
 - **"The tokenizer changed after this checkpoint was trained":** step 2 was run again. Re-run step 3
   and train again, or restore the old `data/processed/` folder.
 - **Odd characters in the Windows console:** the scripts print `?` for characters the console can't
   show instead of crashing. Windows Terminal shows them properly.
-- **Training is slower than expected:** check that the first line says `device cuda`.
+- **Training is slower than expected:** check that the first line names your GPU, for example
+  `device NVIDIA GeForce RTX 4070 (...)` or `device AMD Radeon RX 7600 (...)`, not `device cpu`.
 
 ## 9. What to expect
 
@@ -695,11 +881,12 @@ more text. The point of this project is seeing every piece work, not the chat qu
 | Path | What it is |
 |---|---|
 | `configs/base.yaml` | Every hyperparameter for the real run, with a comment on each value. |
+| `configs/rx7600.yaml` | base.yaml for the 8 GB AMD Radeon RX 7600: half the micro-batch, twice the accumulation. |
 | `configs/smoke.yaml` | Tiny settings that run the whole pipeline on the sample text in about a minute. |
 | `src/config.py` | Dataclasses for the config, YAML loading, `section.key=value` overrides. |
 | `src/model.py` | The GPT: attention, MLP, blocks, initialization, `generate()`. |
 | `src/data.py` | Cleanup, splitting, the tokenizer, token files, the chat template and loss mask, chat JSONL loading. |
-| `src/utils.py` | Device and precision, optimizer and schedule, checkpoints, CSV log, OOM advice, JSON validation. |
+| `src/utils.py` | Device (CUDA or ROCm) and precision, optimizer and schedule, checkpoints, CSV log, OOM and GPU advice, JSON validation. |
 | `scripts/01_prepare_data.py` | Step 1: read, clean, dedupe and split the Markdown. |
 | `scripts/02_train_tokenizer.py` | Step 2: train and check the SentencePiece tokenizer. |
 | `scripts/03_encode.py` | Step 3: write `train.bin`/`val.bin` and report token counts. |
@@ -707,7 +894,8 @@ more text. The point of this project is seeing every piece work, not the chat qu
 | `scripts/05_make_sft_data.py` | Step 5: generate `data/sft/chat.jsonl`. |
 | `scripts/06_finetune.py` | Step 6: supervised fine-tuning on assistant tokens only. |
 | `scripts/chat.py` | The chat CLI with streaming, history, `/json`, `/temp`, `/reset`, `/quit`. |
-| `tests/test_model.py` | The 12 checks; run with `python tests/test_model.py` or pytest. |
+| `scripts/check_gpu.py` | Checks a GPU, NVIDIA or AMD: what PyTorch sees, correct results, speed, memory and a time estimate. |
+| `tests/test_model.py` | The 16 checks; run with `python tests/test_model.py` or pytest. |
 | `data/sample/` | 14 original sample notes for the smoke test (one is a deliberate duplicate). |
 | `data/sft/chat.jsonl` | The 800 generated chat examples (step 5 recreates it identically). |
 | `data/raw/`, `data/extra/` | Your text goes here; git ignores it. |

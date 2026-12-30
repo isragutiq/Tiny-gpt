@@ -3,13 +3,17 @@
 Run:  python tests/test_model.py      (no extra packages needed; pytest works too)
 Takes well under a minute on a CPU. The first six tests are the required checks."""
 import atexit
+import contextlib
+import io
 import math
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
 import traceback
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -218,7 +222,7 @@ def test_cleanup_dedupe_and_split():
 
 
 def test_config_files_and_overrides():
-    for name in ("base.yaml", "smoke.yaml"):
+    for name in ("base.yaml", "smoke.yaml", "rx7600.yaml"):
         data = yaml.safe_load((ROOT / "configs" / name).read_text(encoding="utf-8"))
         defaults = to_dict(Config())
         for section, fields in defaults.items():
@@ -232,6 +236,68 @@ def test_config_files_and_overrides():
         pass
     else:
         raise AssertionError("an unknown key must be refused")
+
+
+def test_rx7600_config_is_base_with_half_the_micro_batch():
+    base = to_dict(load_config(ROOT / "configs" / "base.yaml"))
+    rx = to_dict(load_config(ROOT / "configs" / "rx7600.yaml"))
+    changed = {f"{section}.{key}" for section in base for key in base[section] if base[section][key] != rx[section][key]}
+    assert changed == {"train.micro_batch_size", "train.grad_accum_steps"}, sorted(changed)
+    tokens_per_step = lambda c: c["train"]["micro_batch_size"] * c["train"]["grad_accum_steps"] * c["model"]["block_size"]
+    assert tokens_per_step(rx) == tokens_per_step(base) == 65_536
+
+
+def test_amd_rocm_advice_with_a_simulated_rocm_build():
+    """There is no AMD GPU here, so pretend to be a ROCm build of PyTorch that sees no GPU."""
+    saved = torch.version.hip, torch.cuda.is_available
+    try:
+        torch.version.hip, torch.cuda.is_available = "7.2.12345-abcdef", lambda: False
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert utils.pick_device("auto").type == "cpu"
+        assert "ROCm" in out.getvalue() and "render,video" in out.getvalue(), "falling back to the CPU must say why"
+        try:
+            utils.pick_device("cuda")
+        except SystemExit as e:
+            assert "ROCm" in str(e)
+        else:
+            raise AssertionError("asking for the GPU when there is none must stop with advice")
+        hint = utils.gpu_error_hint(RuntimeError("HIP error: invalid device function"))
+        assert "HSA_OVERRIDE_GFX_VERSION=11.0.0" in hint
+        assert utils.gpu_error_hint(RuntimeError("HIP out of memory")) == ""
+        optimizer = utils.make_optimizer(GPT(ModelConfig(**TINY)), 1e-3, 0.1, (0.9, 0.95), torch.device("cuda"))
+        assert not optimizer.defaults["fused"], "ROCm uses the standard AdamW, not the fused NVIDIA kernel"
+    finally:
+        torch.version.hip, torch.cuda.is_available = saved
+    if not torch.version.hip:  # a CUDA or CPU build: the ROCm hint must stay quiet
+        assert utils.gpu_error_hint(RuntimeError("HIP error: invalid device function")) == ""
+    assert utils.describe_device(torch.device("cpu")) == "cpu"
+
+
+def test_device_line_for_both_cards_with_simulated_gpus():
+    """The 'device ...' line the scripts print, with each card's properties as PyTorch reports them."""
+    saved = torch.version.hip, torch.version.cuda, torch.cuda.get_device_properties
+    gpu = torch.device("cuda")
+    try:
+        torch.version.hip, torch.version.cuda = "10.2.26442-1b2c3d", None
+        torch.cuda.get_device_properties = lambda d: SimpleNamespace(
+            name="AMD Radeon RX 7600", gcnArchName="gfx1102", total_memory=8176 * 2**20, major=11, minor=0)
+        assert utils.describe_device(gpu) == "AMD Radeon RX 7600 (gfx1102, ROCm 10.2, 8 GB)", utils.describe_device(gpu)
+        torch.version.hip, torch.version.cuda = None, "13.2"
+        torch.cuda.get_device_properties = lambda d: SimpleNamespace(
+            name="NVIDIA GeForce RTX 4070", total_memory=12282 * 2**20, major=8, minor=9)
+        assert utils.describe_device(gpu) == "NVIDIA GeForce RTX 4070 (sm_89, CUDA 13.2, 12 GB)", utils.describe_device(gpu)
+    finally:
+        torch.version.hip, torch.version.cuda, torch.cuda.get_device_properties = saved
+
+
+def test_check_gpu_script_runs_on_the_cpu():
+    """scripts/check_gpu.py end to end, forced onto the CPU with the tiny smoke model."""
+    cmd = [sys.executable, "scripts/check_gpu.py", "--config", "configs/smoke.yaml", "train.device=cpu", "--steps", "1"]
+    result = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=600)
+    assert result.returncode == 0, result.stdout + result.stderr
+    for expected in ("fp32 matrix multiply", "causal attention", "tokens/s", "estimate:", "OK: this config trains"):
+        assert expected in result.stdout, f"missing {expected!r} in:\n{result.stdout}"
 
 
 if __name__ == "__main__":

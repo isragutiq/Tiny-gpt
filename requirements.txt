@@ -1,6 +1,7 @@
-# Install PyTorch with CUDA support FIRST (see "Install" in README.md), then:
+# Install PyTorch FIRST, the CUDA build for NVIDIA or the ROCm build for AMD (see "Install" in
+# README.md), then:
 #   pip install -r requirements.txt
-# Tested with torch 2.14.1 (Python 3.10) and torch 2.16.0 (Python 3.13) on CPU.
+# Tested on the CPU with torch 2.14.1 (Python 3.10), and with 2.16.0 and 2.9.1 (Python 3.13).
 # Releases from 2.4 on have every API the code uses, but were not tested.
 torch>=2.4
 sentencepiece>=0.2.0

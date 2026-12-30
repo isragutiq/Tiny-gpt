@@ -90,7 +90,8 @@ def main():
     reserve = min(c.max_new_tokens, block_size // 2)  # context room kept free for the reply
 
     temperature, json_mode, history = c.temperature, args.json, []
-    print(f"loaded {args.ckpt}: {model.num_params():,} parameters on {device}, context {block_size} tokens")
+    print(f"loaded {args.ckpt}: {model.num_params():,} parameters on {utils.describe_device(device)}, "
+          f"context {block_size} tokens")
     print(HELP + ("  (JSON mode is on)" if json_mode else ""))
     while True:
         try:

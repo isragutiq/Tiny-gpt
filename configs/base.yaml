@@ -1,4 +1,5 @@
-# Every hyperparameter for the real run on your own notes (one RTX 4070, 12 GB).
+# Every hyperparameter for the real run on your own notes, on an NVIDIA RTX 4070 (12 GB).
+# For the 8 GB AMD Radeon RX 7600, use configs/rx7600.yaml instead.
 # Override any value on the command line, for example:
 #   python scripts/04_pretrain.py --config configs/base.yaml train.lr=3e-4 train.max_steps=2000
 # Paths are relative to the tiny-gpt/ folder.
